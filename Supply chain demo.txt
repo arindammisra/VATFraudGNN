@@ -1,0 +1,213 @@
+Supply chain demo
+
+CLEAN DATABASE
+
+MATCH (n) DETACH DELETE n;
+
+2 GPC HIERARCHY
+
+// Segments
+CREATE (fmcg:Segment {name:'FMCG'}),
+       (industrial:Segment {name:'Industrial'});
+
+// Families
+CREATE
+(home:Family {name:'Home Care'}),
+(food:Family {name:'Food'}),
+(textile:Family {name:'Textiles'}),
+(metal:Family {name:'Metals'});
+
+// Relationships
+CREATE
+(home)-[:BELONGS_TO]->(fmcg),
+(food)-[:BELONGS_TO]->(fmcg),
+(textile)-[:BELONGS_TO]->(industrial),
+(metal)-[:BELONGS_TO]->(industrial);
+
+// Classes
+CREATE
+(det:Class {name:'Detergents'}),
+(oil:Class {name:'Edible Oil'}),
+(cotton:Class {name:'Cotton'}),
+(steel:Class {name:'Steel'});
+
+// Link classes
+CREATE
+(det)-[:BELONGS_TO]->(home),
+(oil)-[:BELONGS_TO]->(food),
+(cotton)-[:BELONGS_TO]->(textile),
+(steel)-[:BELONGS_TO]->(metal);
+
+
+
+
+3 ENTITIES
+
+// Manufacturers
+UNWIND range(1,20) AS i
+CREATE (:Entity {id:'M'+i, type:'Manufacturer'});
+
+// Distributors
+UNWIND range(1,80) AS i
+CREATE (:Entity {id:'D'+i, type:'Distributor'});
+
+// Retailers
+UNWIND range(1,100) AS i
+CREATE (:Entity {id:'R'+i, type:'Retailer'});
+
+
+
+4 Base transactions 
+
+
+UNWIND range(1,2000) AS i
+
+MATCH (seller:Entity)
+WITH seller, i ORDER BY rand() LIMIT 2000
+
+MATCH (buyer:Entity)
+WHERE buyer <> seller
+WITH seller, buyer, i ORDER BY rand() LIMIT 2000
+
+MATCH (c:Class)
+WITH seller, buyer, c, i ORDER BY rand() LIMIT 2000
+
+CREATE (inv:Invoice {
+  id:'INV'+toString(i),
+  value: toInteger(rand()*1000)+100
+})
+
+CREATE
+(seller)-[:SOLD]->(inv),
+(inv)-[:TO]->(buyer),
+(inv)-[:HAS_PRODUCT]->(c);
+
+
+
+5 Elongated Chains
+
+UNWIND range(1,40) AS i
+
+MATCH (m:Entity {type:'Manufacturer'})
+WITH m, i ORDER BY rand() LIMIT 40
+
+MATCH (d1:Entity {type:'Distributor'})
+WHERE d1 <> m
+WITH m, d1, i ORDER BY rand() LIMIT 40
+
+MATCH (d2:Entity {type:'Distributor'})
+WHERE d2 <> d1
+WITH m, d1, d2, i ORDER BY rand() LIMIT 40
+
+MATCH (d3:Entity {type:'Distributor'})
+WHERE d3 <> d2
+WITH m, d1, d2, d3, i ORDER BY rand() LIMIT 40
+
+MATCH (r:Entity {type:'Retailer'})
+WITH m,d1,d2,d3,r,i ORDER BY rand() LIMIT 40
+
+MATCH (det:Class {name:'Detergents'})
+
+CREATE
+(i1:Invoice {id:'EL'+toString(i)+'-1'}),
+(i2:Invoice {id:'EL'+toString(i)+'-2'}),
+(i3:Invoice {id:'EL'+toString(i)+'-3'}),
+(i4:Invoice {id:'EL'+toString(i)+'-4'}),
+
+(m)-[:SOLD]->(i1)-[:TO]->(d1),
+(d1)-[:SOLD]->(i2)-[:TO]->(d2),
+(d2)-[:SOLD]->(i3)-[:TO]->(d3),
+(d3)-[:SOLD]->(i4)-[:TO]->(r),
+
+(i1)-[:HAS_PRODUCT]->(det),
+(i2)-[:HAS_PRODUCT]->(det),
+(i3)-[:HAS_PRODUCT]->(det),
+(i4)-[:HAS_PRODUCT]->(det);
+
+
+
+6 input output fraud
+
+UNWIND range(1,80) AS i
+
+MATCH (e:Entity {type:'Distributor'})
+WITH e, i ORDER BY rand() LIMIT 80
+
+MATCH (cotton:Class {name:'Cotton'}),
+      (steel:Class {name:'Steel'})
+
+CREATE
+(inInv:Invoice {id:'FRAUD-IN'+toString(i)}),
+(outInv:Invoice {id:'FRAUD-OUT'+toString(i)}),
+
+(inInv)-[:TO]->(e),
+(e)-[:SOLD]->(outInv),
+
+(inInv)-[:HAS_PRODUCT]->(cotton),
+(outInv)-[:HAS_PRODUCT]->(steel);
+
+
+7 Circular trading 
+
+UNWIND range(1,25) AS i
+
+MATCH (a:Entity {type:'Distributor'})
+WITH a, i ORDER BY rand() LIMIT 25
+
+MATCH (b:Entity {type:'Distributor'})
+WHERE b <> a
+WITH a,b,i ORDER BY rand() LIMIT 25
+
+MATCH (c:Entity {type:'Distributor'})
+WHERE c <> a AND c <> b
+WITH a,b,c,i LIMIT 25
+
+MATCH (oil:Class {name:'Edible Oil'})
+
+CREATE
+(i1:Invoice {id:'LOOP'+toString(i)+'-1'}),
+(i2:Invoice {id:'LOOP'+toString(i)+'-2'}),
+(i3:Invoice {id:'LOOP'+toString(i)+'-3'}),
+
+(a)-[:SOLD]->(i1)-[:TO]->(b),
+(b)-[:SOLD]->(i2)-[:TO]->(c),
+(c)-[:SOLD]->(i3)-[:TO]->(a),
+
+(i1)-[:HAS_PRODUCT]->(oil),
+(i2)-[:HAS_PRODUCT]->(oil),
+(i3)-[:HAS_PRODUCT]->(oil);
+
+
+
+Supply chain visual
+
+MATCH path =
+(e1:Entity)-[:SOLD]->(i1:Invoice)-[:TO]->
+(e2:Entity)-[:SOLD]->(i2:Invoice)-[:TO]->
+(e3:Entity)-[:SOLD]->(i3:Invoice)-[:TO]->
+(e4:Entity)
+
+WHERE (i1)-[:HAS_PRODUCT]->(:Class {name:'Detergents'})
+  AND (i2)-[:HAS_PRODUCT]->(:Class {name:'Detergents'})
+  AND (i3)-[:HAS_PRODUCT]->(:Class {name:'Detergents'})
+
+RETURN path LIMIT 20;
+
+
+
+MATCH path =
+(e1:Entity)-[:SOLD]->(i1:Invoice)-[:TO]->
+(e2:Entity)-[:SOLD]->(i2:Invoice)-[:TO]->
+(e3:Entity)-[:SOLD]->(i3:Invoice)-[:TO]->
+(e4:Entity)-[:SOLD]->(i4:Invoice)-[:TO]->
+(e5:Entity)-[:SOLD]->(i5:Invoice)-[:TO]->
+(e6:Entity)
+
+
+WHERE (i1)-[:HAS_PRODUCT]->(:Class {name:'Detergents'})
+  AND (i2)-[:HAS_PRODUCT]->(:Class {name:'Detergents'})
+  AND (i3)-[:HAS_PRODUCT]->(:Class {name:'Detergents'})
+  AND (i4)-[:HAS_PRODUCT]->(:Class {name:'Detergents'})
+  AND (i5)-[:HAS_PRODUCT]->(:Class {name:'Detergents'})
+
+RETURN path LIMIT 20;

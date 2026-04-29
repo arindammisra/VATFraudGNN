@@ -1,0 +1,276 @@
+// =============================================================================
+// VAT FRAUD DETECTION — CYPHER EXPLORATION QUERIES
+// =============================================================================
+// Paste each block into Neo4j Browser (http://localhost:7474) to explore
+// the graph before and after GNN training.
+//
+// Tip: Use ":style" in the Browser to colour-code fraud vs. clean nodes.
+// =============================================================================
+
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 0. DATABASE OVERVIEW
+// ─────────────────────────────────────────────────────────────────────────────
+
+// Count all node types
+MATCH (n)
+RETURN labels(n)[0] AS NodeType, count(n) AS Count
+ORDER BY Count DESC;
+
+// Count all relationship types
+MATCH ()-[r]->()
+RETURN type(r) AS RelType, count(r) AS Count
+ORDER BY Count DESC;
+
+// Fraud vs. legitimate breakdown
+MATCH (c:Company)
+RETURN
+  c.fraud_type        AS FraudType,
+  count(c)            AS Companies,
+  avg(c.employees)    AS AvgEmployees,
+  avg(c.annual_turnover)/1e6 AS AvgTurnoverM,
+  avg(c.credit_score) AS AvgCreditScore
+ORDER BY Companies DESC;
+
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 1. VISUALISE A CAROUSEL FRAUD RING
+//    Shows a complete circular chain of MTIC transactions
+// ─────────────────────────────────────────────────────────────────────────────
+
+MATCH path = (start:Company)-[:SELLS_TO* {fraud_flag: 'carousel_mtic'}]->(end:Company)
+WHERE start.company_id = end.company_id           // closed loop
+  AND length(path) BETWEEN 3 AND 8
+RETURN path
+LIMIT 1;
+
+// Alternative: just show all carousel companies and their links
+MATCH (c:Company)-[:MEMBER_OF]->(fn:FraudNetwork)
+WHERE fn.fraud_type = 'carousel_mtic'
+WITH fn LIMIT 1
+MATCH (c)-[:MEMBER_OF]->(fn)
+MATCH (c)-[r:SELLS_TO]->(b)
+WHERE b.fraud_type = 'carousel_mtic'
+RETURN c, r, b, fn;
+
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 2. VISUALISE A SHELL COMPANY NETWORK
+//    Hub controls spokes; highlight ownership chains
+// ─────────────────────────────────────────────────────────────────────────────
+
+MATCH (hub:Company)-[:MEMBER_OF]->(fn:FraudNetwork {fraud_type: 'shell_network'})
+WITH hub, fn LIMIT 1
+MATCH path = (hub)-[:CONTROLS*1..3]->(shell:Company)
+RETURN path;
+
+// Full shell network with both CONTROLS and SELLS_TO edges
+MATCH (fn:FraudNetwork {fraud_type: 'shell_network'})
+WITH fn LIMIT 1
+MATCH (c:Company)-[:MEMBER_OF]->(fn)
+OPTIONAL MATCH (c)-[ctrl:CONTROLS]->(c2:Company)-[:MEMBER_OF]->(fn)
+OPTIONAL MATCH (c)-[tx:SELLS_TO]->(c3:Company)-[:MEMBER_OF]->(fn)
+RETURN c, ctrl, c2, tx, c3, fn;
+
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 3. TOP FRAUD INDICATORS — MISSING TRADERS
+// ─────────────────────────────────────────────────────────────────────────────
+
+MATCH (c:Company)
+WHERE c.missing_trader = true
+RETURN
+  c.name           AS Company,
+  c.vat_number     AS VATNumber,
+  c.country        AS Country,
+  c.company_age_days  AS AgeDays,
+  c.employees      AS Employees,
+  c.filed_vat_returns AS FiledReturns,
+  c.total_sales_amount AS TotalSales,
+  c.vat_net_position   AS VATNetPosition
+ORDER BY c.vat_net_position ASC
+LIMIT 20;
+
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 4. TRANSACTION VELOCITY ANALYSIS
+//    Finds companies with suspiciously high transaction frequency
+// ─────────────────────────────────────────────────────────────────────────────
+
+MATCH (c:Company)-[r:SELLS_TO]->()
+WITH c, count(r) AS TxCount, sum(r.total_amount) AS TotalValue
+WHERE TxCount > 20
+RETURN
+  c.name          AS Company,
+  c.country       AS Country,
+  c.fraud_type    AS FraudType,
+  TxCount,
+  round(TotalValue/1e6, 2) AS TotalValueM,
+  c.employees     AS Employees,
+  c.company_age_days AS AgeDays
+ORDER BY TxCount DESC
+LIMIT 25;
+
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 5. CROSS-BORDER TRANSACTION PATTERNS (MTIC SIGNAL)
+//    Intra-EU zero-rated supplies used in carousel fraud
+// ─────────────────────────────────────────────────────────────────────────────
+
+MATCH (seller:Company)-[r:SELLS_TO {is_intra_eu: true}]->(buyer:Company)
+WHERE r.total_amount > 100000
+RETURN
+  seller.country          AS SellerCountry,
+  buyer.country           AS BuyerCountry,
+  count(r)                AS Transactions,
+  round(sum(r.total_amount)/1e6, 2) AS TotalValueM,
+  avg(r.payment_days)     AS AvgPaymentDays,
+  sum(CASE WHEN r.is_fraudulent THEN 1 ELSE 0 END) AS FraudTx
+ORDER BY TotalValueM DESC
+LIMIT 20;
+
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 6. VAT GAP ANALYSIS
+//    Companies reclaiming more VAT than they remit (fraud reclaim signal)
+// ─────────────────────────────────────────────────────────────────────────────
+
+MATCH (c:Company)
+WHERE c.vat_net_position < -50000       // net reclaim > £50k
+RETURN
+  c.name                  AS Company,
+  c.country               AS Country,
+  c.fraud_type            AS FraudType,
+  round(c.vat_net_position/1000, 1) AS VATGapK,
+  c.total_vat_charged/1000 AS VATChargedK,
+  c.total_vat_paid/1000   AS VATPaidK,
+  c.employees             AS Employees,
+  c.filed_vat_returns     AS FiledReturns
+ORDER BY VATGapK ASC
+LIMIT 30;
+
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 7. NETWORK CENTRALITY — WHO IS THE MOST CONNECTED FRAUDSTER?
+//    High degree centrality in fraud = orchestrator / broker role
+// ─────────────────────────────────────────────────────────────────────────────
+
+MATCH (c:Company)
+OPTIONAL MATCH (c)-[out:SELLS_TO]->()
+OPTIONAL MATCH ()-[in:SELLS_TO]->(c)
+OPTIONAL MATCH (c)-[ctrl:CONTROLS]->()
+WITH c, count(DISTINCT out) AS OutDegree,
+        count(DISTINCT in)  AS InDegree,
+        count(DISTINCT ctrl) AS ControlledEntities
+RETURN
+  c.name            AS Company,
+  c.fraud_type      AS FraudType,
+  c.country         AS Country,
+  OutDegree,
+  InDegree,
+  OutDegree + InDegree AS TotalDegree,
+  ControlledEntities
+ORDER BY TotalDegree DESC
+LIMIT 20;
+
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 8. SHORTEST PATH BETWEEN TWO SUSPICIOUS COMPANIES
+//    Useful for tracing money flows through the network
+// ─────────────────────────────────────────────────────────────────────────────
+
+// Replace the company_ids with actual IDs from your dataset
+MATCH (a:FraudCompany), (b:FraudCompany)
+WHERE a.company_id <> b.company_id
+  AND a.fraud_type = 'carousel_mtic'
+  AND b.fraud_type = 'shell_network'
+WITH a, b LIMIT 1
+MATCH path = shortestPath((a)-[:SELLS_TO|CONTROLS*..6]-(b))
+RETURN path;
+
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 9. NEWLY REGISTERED HIGH-TURNOVER COMPANIES (RAPID GROWTH FLAG)
+// ─────────────────────────────────────────────────────────────────────────────
+
+MATCH (c:Company)
+WHERE c.rapid_growth_flag = true
+RETURN
+  c.name                    AS Company,
+  c.country                 AS Country,
+  c.registration_date       AS RegDate,
+  c.company_age_days        AS AgeDays,
+  round(c.total_sales_amount/1e6, 2) AS TotalSalesM,
+  c.fraud_type              AS FraudType,
+  c.is_fraudulent           AS IsFraud
+ORDER BY c.total_sales_amount DESC
+LIMIT 20;
+
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 10. GRAPH ALGORITHM — WEAKLY CONNECTED COMPONENTS
+//     Run in Neo4j Graph Data Science to find isolated fraud clusters
+// ─────────────────────────────────────────────────────────────────────────────
+
+// First: project the graph (requires GDS library)
+CALL gds.graph.project(
+  'vatGraph',
+  'Company',
+  {
+    SELLS_TO: { orientation: 'UNDIRECTED' },
+    CONTROLS: { orientation: 'UNDIRECTED' }
+  }
+);
+
+// Run WCC
+CALL gds.wcc.stream('vatGraph')
+YIELD nodeId, componentId
+WITH gds.util.asNode(nodeId) AS company, componentId
+RETURN componentId,
+       count(company)    AS Size,
+       sum(CASE WHEN company.is_fraudulent THEN 1 ELSE 0 END) AS FraudCount,
+       collect(company.fraud_type)[0..5] AS SampleFraudTypes
+ORDER BY Size DESC
+LIMIT 20;
+
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 11. AFTER GNN TRAINING — QUERY GNN SCORES
+//     (After running 04_train_gnn.py and 05_write_scores_to_neo4j.py)
+// ─────────────────────────────────────────────────────────────────────────────
+
+// Companies with high GNN fraud probability (false positives become leads)
+MATCH (c:Company)
+WHERE c.gnn_fraud_score IS NOT NULL
+RETURN
+  c.name              AS Company,
+  c.country           AS Country,
+  c.fraud_type        AS ActualFraudType,
+  c.is_fraudulent     AS ActualLabel,
+  round(c.gnn_fraud_score, 4) AS GNNScore,
+  c.gnn_predicted_fraud AS GNNPrediction
+ORDER BY c.gnn_fraud_score DESC
+LIMIT 30;
+
+// Confusion matrix from GNN results
+MATCH (c:Company)
+WHERE c.gnn_predicted_fraud IS NOT NULL
+RETURN
+  c.is_fraudulent           AS ActualFraud,
+  c.gnn_predicted_fraud     AS PredictedFraud,
+  count(c)                  AS Count
+ORDER BY ActualFraud, PredictedFraud;
+
+// High-risk companies the GNN caught that have no prior fraud label
+// — these are potential false negatives or emerging fraud
+MATCH (c:Company)
+WHERE c.is_fraudulent = false
+  AND c.gnn_fraud_score > 0.7
+RETURN
+  c.name          AS Company,
+  c.country       AS Country,
+  c.vat_number    AS VATNumber,
+  round(c.gnn_fraud_score, 4) AS GNNScore,
+  c.employees     AS Employees,
+  c.credit_score  AS CreditScore
+ORDER BY c.gnn_fraud_score DESC;

@@ -1,0 +1,287 @@
+// ═══════════════════════════════════════════════════════════════════════════
+// 07_neo4j_visual_queries.cypher
+// VAT FRAUD DETECTION — NEO4J BROWSER VISUAL GUIDE
+//
+// HOW TO USE:
+//   1. Open Neo4j Browser →  http://localhost:7474
+//   2. Switch to your database:  :use vatfraud
+//   3. Paste ONE block at a time into the editor, press Ctrl+Enter
+//   4. After running STEP 0 (style), every subsequent query will be coloured
+//
+// TIP: Switch to "Graph" view (the graph icon bottom-left of results panel).
+//      Use scroll to zoom, drag to pan, click a node to see its properties.
+// ═══════════════════════════════════════════════════════════════════════════
+
+
+// ───────────────────────────────────────────────────────────────────────────
+// STEP 0 ── PASTE THIS FIRST: Apply colour styling to the Browser
+//           Run this block ONCE, then all subsequent queries use the colours
+// ───────────────────────────────────────────────────────────────────────────
+// Paste this into the Neo4j Browser style editor (:style command):
+//
+//   node {
+//     diameter: 50px;
+//     font-size: 10px;
+//     color: #A5ABB6;
+//     border-color: #9AA1AC;
+//     text-color-internal: #FFFFFF;
+//   }
+//   node.Company {
+//     color: #4A90D9;
+//     border-color: #2A70B9;
+//     caption: "{name}";
+//   }
+//   node.FraudCompany {
+//     color: #E74C3C;
+//     border-color: #C0392B;
+//     diameter: 60px;
+//     caption: "{name}";
+//   }
+//   node.HighRisk {
+//     color: #FF6B35;
+//     border-color: #E55A25;
+//     diameter: 65px;
+//   }
+//   node.FraudNetwork {
+//     color: #E67E22;
+//     border-color: #CA6F1E;
+//     diameter: 70px;
+//     caption: "{network_id}";
+//   }
+//   node.Industry {
+//     color: #27AE60;
+//     border-color: #1E8449;
+//     caption: "{description}";
+//   }
+//   node.TaxAuthority {
+//     color: #8E44AD;
+//     border-color: #6C3483;
+//     caption: "{name}";
+//   }
+//   relationship.SELLS_TO   { color: #BDC3C7; shaft-width: 2px; }
+//   relationship.CONTROLS   { color: #E67E22; shaft-width: 4px; }
+//   relationship.MEMBER_OF  { color: #E74C3C; shaft-width: 3px; }
+//   relationship.REGISTERED_IN { color: #8E44AD; shaft-width: 1px; }
+//   relationship.OPERATES_IN   { color: #27AE60; shaft-width: 1px; }
+
+
+// ───────────────────────────────────────────────────────────────────────────
+// QUERY 1 ── DATABASE OVERVIEW  (run first to confirm data is loaded)
+// ───────────────────────────────────────────────────────────────────────────
+MATCH (n)
+RETURN labels(n)[0] AS NodeType, count(n) AS Count
+ORDER BY Count DESC;
+
+
+// ───────────────────────────────────────────────────────────────────────────
+// QUERY 2 ── FULL SCHEMA DIAGRAM
+//            Shows all node types and relationship types in one graph view
+// ───────────────────────────────────────────────────────────────────────────
+CALL db.schema.visualization();
+
+
+// ───────────────────────────────────────────────────────────────────────────
+// QUERY 3 ── CAROUSEL FRAUD RING  ★ Best visual for a demo ★
+//            Shows a complete circular MTIC chain — one ring at a time
+// ───────────────────────────────────────────────────────────────────────────
+MATCH (fn:FraudNetwork {fraud_type: 'carousel_mtic'})
+WITH fn LIMIT 1
+MATCH (c:Company)-[:MEMBER_OF]->(fn)
+OPTIONAL MATCH (c)-[r:SELLS_TO]->(b:Company)-[:MEMBER_OF]->(fn)
+RETURN c, r, b, fn;
+
+// ── To see a DIFFERENT ring, change LIMIT offset:
+MATCH (fn:FraudNetwork {fraud_type: 'carousel_mtic'})
+WITH fn SKIP 2 LIMIT 1
+MATCH (c:Company)-[:MEMBER_OF]->(fn)
+OPTIONAL MATCH (c)-[r:SELLS_TO]->(b:Company)-[:MEMBER_OF]->(fn)
+RETURN c, r, b, fn;
+
+
+// ───────────────────────────────────────────────────────────────────────────
+// QUERY 4 ── SHELL COMPANY OWNERSHIP WEB
+//            Hub → spoke CONTROLS relationships + internal transactions
+// ───────────────────────────────────────────────────────────────────────────
+MATCH (fn:FraudNetwork {fraud_type: 'shell_network'})
+WITH fn LIMIT 1
+MATCH (c:Company)-[:MEMBER_OF]->(fn)
+OPTIONAL MATCH (c)-[ctrl:CONTROLS]->(c2:Company)-[:MEMBER_OF]->(fn)
+OPTIONAL MATCH (c)-[tx:SELLS_TO]->(c3:Company)-[:MEMBER_OF]->(fn)
+RETURN c, ctrl, c2, tx, c3, fn;
+
+
+// ───────────────────────────────────────────────────────────────────────────
+// QUERY 5 ── GNN HIGH-RISK COMPANIES  ★ Show model results in the graph ★
+//            Red/orange nodes = companies the GNN flagged as fraudulent
+//            Node size reflects fraud score
+// ───────────────────────────────────────────────────────────────────────────
+MATCH (c:Company)
+WHERE c.gnn_fraud_score >= 0.75
+OPTIONAL MATCH (c)-[r:SELLS_TO]->(b:Company)
+WHERE b.gnn_fraud_score >= 0.75
+RETURN c, r, b
+LIMIT 150;
+
+
+// ───────────────────────────────────────────────────────────────────────────
+// QUERY 6 ── GNN vs ACTUAL LABELS: SIDE BY SIDE
+//            True Positives = Red nodes with high GNN score (correctly caught)
+//            False Negatives = Red nodes with LOW GNN score (model missed them)
+// ───────────────────────────────────────────────────────────────────────────
+// True Positives — correctly identified fraud:
+MATCH (c:FraudCompany)
+WHERE c.gnn_predicted_fraud = true
+RETURN c LIMIT 60;
+
+// False Negatives — fraud the model MISSED:
+MATCH (c:FraudCompany)
+WHERE c.gnn_predicted_fraud = false
+RETURN c LIMIT 30;
+
+// False Positives — clean companies the model flagged:
+MATCH (c:Company)
+WHERE c.is_fraudulent = false
+  AND c.gnn_predicted_fraud = true
+RETURN c LIMIT 30;
+
+
+// ───────────────────────────────────────────────────────────────────────────
+// QUERY 7 ── MONEY TRAIL: trace a carousel ring step-by-step
+//            Shows how VAT money flows through the circular chain
+// ───────────────────────────────────────────────────────────────────────────
+MATCH (fn:FraudNetwork {fraud_type: 'carousel_mtic'})
+WITH fn LIMIT 1
+MATCH path = (a:Company)-[:SELLS_TO*2..8]->(b:Company)
+WHERE (a)-[:MEMBER_OF]->(fn)
+  AND (b)-[:MEMBER_OF]->(fn)
+RETURN path LIMIT 5;
+
+
+// ───────────────────────────────────────────────────────────────────────────
+// QUERY 8 ── CROSS-BORDER TRANSACTION MAP
+//            Which countries are trading with each other?
+//            High volume cross-border = MTIC signal
+// ───────────────────────────────────────────────────────────────────────────
+MATCH (s:Company)-[r:SELLS_TO {is_intra_eu: true}]->(b:Company)
+WITH s.country AS From, b.country AS To,
+     count(r) AS TxCount,
+     sum(r.total_amount) AS TotalValue,
+     sum(CASE WHEN r.is_fraudulent THEN 1 ELSE 0 END) AS FraudTx
+WHERE TxCount > 5
+RETURN From, To, TxCount, round(TotalValue/1e6, 2) AS ValueM, FraudTx
+ORDER BY TxCount DESC
+LIMIT 20;
+
+
+// ───────────────────────────────────────────────────────────────────────────
+// QUERY 9 ── MISSING TRADERS: the "disappearing" companies in MTIC fraud
+// ───────────────────────────────────────────────────────────────────────────
+MATCH (c:Company)
+WHERE c.missing_trader = true
+OPTIONAL MATCH (c)-[r:SELLS_TO]->(buyer:Company)
+OPTIONAL MATCH (seller:Company)-[r2:SELLS_TO]->(c)
+RETURN c, r, buyer, r2, seller LIMIT 80;
+
+
+// ───────────────────────────────────────────────────────────────────────────
+// QUERY 10 ── NETWORK OF INFLUENCE: who controls whom?
+//             All CONTROLS edges in the dataset — highlights shell ownership
+// ───────────────────────────────────────────────────────────────────────────
+MATCH (a:Company)-[r:CONTROLS]->(b:Company)
+RETURN a, r, b;
+
+
+// ───────────────────────────────────────────────────────────────────────────
+// QUERY 11 ── SUSPICIOUS BRIDGE NODES
+//             Companies that connect fraud rings to legitimate companies
+//             (potential contra-traders or unwitting participants)
+// ───────────────────────────────────────────────────────────────────────────
+MATCH (fraud:FraudCompany)-[:SELLS_TO]->(bridge:Company)-[:SELLS_TO]->(legit:Company)
+WHERE bridge.is_fraudulent = false
+  AND legit.is_fraudulent  = false
+RETURN fraud, bridge, legit LIMIT 60;
+
+
+// ───────────────────────────────────────────────────────────────────────────
+// QUERY 12 ── TAX AUTHORITY EXPOSURE
+//             Which tax authorities oversee the most fraudulent companies?
+// ───────────────────────────────────────────────────────────────────────────
+MATCH (c:Company)-[:REGISTERED_IN]->(ta:TaxAuthority)
+WITH ta,
+     count(c) AS TotalCos,
+     sum(CASE WHEN c.is_fraudulent THEN 1 ELSE 0 END) AS FraudCos,
+     avg(c.gnn_fraud_score) AS AvgGNNScore
+RETURN ta, TotalCos, FraudCos,
+       round(100.0 * FraudCos / TotalCos, 1) AS FraudPct,
+       round(AvgGNNScore, 3) AS AvgRisk
+ORDER BY FraudCos DESC;
+
+
+// ───────────────────────────────────────────────────────────────────────────
+// QUERY 13 ── SHORTEST PATH between a carousel company and a shell company
+//             Shows how different fraud types are connected via transactions
+// ───────────────────────────────────────────────────────────────────────────
+MATCH (a:FraudCompany {fraud_type: 'carousel_mtic'}),
+      (b:FraudCompany {fraud_type: 'shell_network'})
+WITH a, b LIMIT 1
+MATCH path = shortestPath((a)-[:SELLS_TO|CONTROLS*..8]-(b))
+RETURN path;
+
+
+// ───────────────────────────────────────────────────────────────────────────
+// QUERY 14 ── FULL FRAUD ECOSYSTEM (use carefully — can be large)
+//             All fraud companies + their direct transaction partners
+// ───────────────────────────────────────────────────────────────────────────
+MATCH (c:FraudCompany)
+OPTIONAL MATCH (c)-[r:SELLS_TO]->(b:Company)
+OPTIONAL MATCH (c)-[ctrl:CONTROLS]->(s:Company)
+RETURN c, r, b, ctrl, s LIMIT 200;
+
+
+// ───────────────────────────────────────────────────────────────────────────
+// QUERY 15 ── GNN SCORE LEADERBOARD (tabular — switch to Table view)
+// ───────────────────────────────────────────────────────────────────────────
+MATCH (c:Company)
+WHERE c.gnn_fraud_score IS NOT NULL
+RETURN
+  c.name                              AS Company,
+  c.country                           AS Country,
+  c.fraud_type                        AS ActualFraudType,
+  c.is_fraudulent                     AS ActualLabel,
+  round(c.gnn_fraud_score, 4)         AS GNNScore,
+  c.gnn_predicted_fraud               AS Predicted,
+  c.employees                         AS Employees,
+  c.company_age_days                  AS AgeDays,
+  c.filed_vat_returns                 AS FiledReturns,
+  round(c.vat_net_position/1000, 1)   AS VATGapK
+ORDER BY GNNScore DESC
+LIMIT 50;
+
+
+
+Top 80 companies by score
+
+// Works regardless of threshold — ranks top 80 by score
+MATCH (c:Company)
+WHERE c.gnn_fraud_score IS NOT NULL
+WITH c ORDER BY c.gnn_fraud_score DESC LIMIT 80
+OPTIONAL MATCH (c)-[r:SELLS_TO]->(b:Company)
+RETURN c, r, b;
+
+// Predicted-fraud companies + their connections
+MATCH (c:Company)
+WHERE c.gnn_predicted_fraud = true
+OPTIONAL MATCH (c)-[r:SELLS_TO]->(b:Company)
+WHERE b.gnn_predicted_fraud = true
+RETURN c, r, b
+LIMIT 150;
+
+Arbitrary risk scoring 
+
+// Score above YOUR actual P90 (replace 0.XX with DIAG 2 result)
+MATCH (c:Company)
+WHERE c.gnn_fraud_score >= 0.XX
+OPTIONAL MATCH (c)-[r:SELLS_TO]->(b:Company)
+WHERE b.gnn_fraud_score >= 0.XX
+RETURN c, r, b
+LIMIT 150;
